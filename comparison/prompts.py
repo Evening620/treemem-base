@@ -4,6 +4,8 @@ from dataclasses import replace
 
 from pilot.runtime import PERSONAS
 
+from .history import SOLVE, context_for
+
 TASKS = {
     "reasoning": (
         "Build a derivation from the original constraints. State the key relation, "
@@ -45,7 +47,6 @@ TASKS = {
         "Do not print guessed constants or rely on a remembered answer."
     ),
 }
-SOLVE = frozenset(("reasoning", "reflect", "summarize", "conclude", "modify"))
 FORMAT = (
     r" Give concise mathematical evidence before exactly one final LaTeX \boxed{answer}, "
     "where answer is an integer from 0 to 999. Never just repeat a number. "
@@ -53,7 +54,7 @@ FORMAT = (
 )
 
 
-def messages(state, action, limit, repair=None):
+def messages(state, action, limit, repair=None, history_mode="structured"):
     task = TASKS[action]
     if action in SOLVE:
         task += FORMAT
@@ -78,7 +79,12 @@ def messages(state, action, limit, repair=None):
             + repair["result"].encode()[-room:].decode(errors="ignore")
         )
         budget = required
-    context = replace(state.compact(budget), aime=False).context()
+    if history_mode == "flat":
+        context = replace(state.compact(budget), aime=False).context()
+    elif history_mode == "structured":
+        context = context_for(state, action, budget - len("\n\nCurrent task:\n"))
+    else:
+        raise ValueError(history_mode)
     return [
         {
             "role": "system",

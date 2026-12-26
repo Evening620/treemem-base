@@ -37,12 +37,17 @@ def main():
         default=4,
         help="Maximum total children per test layer; 0 uses the training limits",
     )
+    parser.add_argument(
+        "--history", choices=("structured", "flat"), default="structured"
+    )
     args = parser.parse_args()
     if args.test_width < 0:
         parser.error("test-width must be nonnegative")
     if min(args.budget, args.depth) < 1:
         parser.error("budget and depth must be positive")
-    cfg = Config(seed=args.seed, budget=args.budget, depth=args.depth)
+    cfg = Config(
+        seed=args.seed, budget=args.budget, depth=args.depth, history_mode=args.history
+    )
     evaluation = evaluation_config(cfg, args.test_width)
     check_runtime()
     mock = args.mode == "mock"
@@ -58,7 +63,7 @@ def main():
         train, test = train[:2], test[:1]
     root = (
         Path("runs")
-        / f"treemem-base-wor-{args.mode}-b{cfg.budget}-d{cfg.depth}-s{cfg.seed}"
+        / f"treemem-base-wor-{args.history}-{args.mode}-b{cfg.budget}-d{cfg.depth}-s{cfg.seed}"
     )
     test_root = root / f"eval-w{args.test_width}-b{evaluation.budget}"
     print("test output", test_root, flush=True)

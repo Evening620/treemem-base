@@ -29,7 +29,7 @@ smoke 独立训练 2 题并测试 1 题。mock 仅用玩具算术走通流程，
 
 ```bash
 bash 02_run.sh full --budget 16 --depth 5 --seed 7
-zip -r treemem-base-results.zip runs/treemem-base-wor-full-b32-d5-s7/ -x '*/checkpoint.pt' '*/.lock'
+zip -r treemem-base-results.zip runs/treemem-base-wor-structured-full-b32-d5-s7/ -x '*/checkpoint.pt' '*/.lock'
 ```
 
 上面两条分别是可选的 16 次实验、默认 32 次实验的打包示例。目录名包含模式、预算、深度和种子。
@@ -46,13 +46,25 @@ zip -r treemem-base-results.zip runs/treemem-base-wor-full-b32-d5-s7/ -x '*/chec
 
 训练保持原有熵分叉和整树预算，单个父节点至多 4 叉，整层可超过 4 个子节点。测试默认 --test-width 4，限制同一深度下所有父节点产生的子节点总数，包括终止动作。先为每个存活分支保留一次扩展，剩余位置按熵分配。若已有 4 条活跃路径，每条最多再走一步进入下一层。不是按分数淘汰路径的 beam search。
 
-测试调用上限为 min(训练预算, 测试宽度 × 深度)，默认 20，含修复。--test-width 0 关闭层宽限制，测试和训练同预算。可以依次运行下面两个命令，用同一训练检查点做测试对照。切换测试宽度不会再调用模型训练。新采样版本使用独立 wor 目录，不会加载旧的有放回训练断点。
+测试调用上限为 min(训练预算, 测试宽度 × 深度)，默认 20，含修复。--test-width 0 关闭层宽限制，测试和训练同预算。可以依次运行下面两个命令，用同一训练检查点做测试对照。切换测试宽度不会再调用模型训练。两种历史模式使用独立的 wor-structured 和 wor-flat 目录，不会加载旧的有放回训练断点。
 
 ```bash
 bash 02_run.sh full
 bash 02_run.sh full --test-width 0
 ```
 
-默认训练目录 runs/treemem-base-wor-full-b32-d5-s7/ 保存 train.json、router.pt 和 checkpoint.pt。测试摘要分别在 eval-w4-b20/aime25.json 和 eval-w0-b32/aime25.json。比较 correct、any_correct_rate、mean_calls、agent_tokens。每条边 prob 是去除同父已抽动作前的策略概率，draw_prob 是当前抽样条件概率。根基线和熵使用原合法分布，GRPO 更新按每次抽样的剩余动作集合计算概率比。
+默认训练目录 runs/treemem-base-wor-structured-full-b32-d5-s7/ 保存 train.json、router.pt 和 checkpoint.pt。测试摘要分别在 eval-w4-b20/aime25.json 和 eval-w0-b32/aime25.json。比较 correct、any_correct_rate、mean_calls、agent_tokens。每条边 prob 是去除同父已抽动作前的策略概率，draw_prob 是当前抽样条件概率。根基线和熵使用原合法分布，GRPO 更新按每次抽样的剩余动作集合计算概率比。
 
-Summarize 只收到题干和截短后的本路径历史。它能比较同路径不同步骤产生的候选值与工具输出，看不到其他路径。跨分支汇总由有效叶子投票处理，同票按遍历先后决定。
+## 路径历史与对照实验
+
+默认使用 structured。每个子节点继承父路径并追加自身角色及输出。comparison/history.py 从完整路径按需构建只读记录，重复调用的角色可以识别自己上次的尝试。所有信息都来自当前路径，不检索其他分支或其他题目，不增加模型调用。Router 继续使用原始历史和原有截断规则。
+
+- Planning 只读题目。Reasoning 可用计划、反馈、问题和计算结果。Question 关注最近推理和已有问题。Run Python 可见计划、计算目标相关的推理及历史执行情况。
+- Reflect 和 Modify 重点读取最近一次题解及其验证意见。Critique 检查最新候选。验证意见按路径步号关联，即使两次答案相同也能区分。工具执行成功只表示运行完成。
+- Summarize 和 Conclude 优先保留路径内的候选值及验证状态，另列格式错误。空间不足时先保留近期候选，再按角色分配正文预算，长文本保留首尾。答案池只供阅读。最新题解仍更新当前答案，FAIL 仍阻止提交，跨分支仍使用有效叶子投票。
+- flat 复用改动前的 Agent 输入逻辑。两种模式都从头训练各自的 Router，分别保存断点，不能从旧版 wor 目录续跑。对照可比较正确题数、any_correct_rate、agent_tokens 和 mean_calls。
+
+```bash
+bash 02_run.sh full --history structured
+bash 02_run.sh full --history flat
+```

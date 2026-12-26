@@ -4,10 +4,9 @@ import re
 from collections import Counter
 from dataclasses import dataclass, field, replace
 
-from pilot.data import boxed
 from pilot.runtime import PERSONAS, STOP, Backend, State, seed
 
-from .data import integer
+from .history import TOOL_ERROR, TOOL_OK, candidate, verdict
 from .prompts import SOLVE, TASKS, messages
 from .sandbox import execute
 
@@ -45,12 +44,9 @@ class Branch(State):
             raise ValueError(action)
         nxt = replace(self, history=self.history + ((action, text),))
         if action == "critique":
-            tag = re.match(r"^[*#\s]*(PASS|FAIL|UNKNOWN)\b", text, re.IGNORECASE)
-            return replace(nxt, verdict=tag[1].upper() if tag else "UNKNOWN")
+            return replace(nxt, verdict=verdict(text))
         if action in SOLVE:
-            ans = boxed(text)
-            if self.aime:
-                ans = integer(ans)
+            ans = candidate(text, self.aime)
             return replace(nxt, answer=ans, verdict="", malformed=not ans)
         return nxt
 
@@ -75,8 +71,9 @@ class Branch(State):
 
 
 class OfflineBackend(Backend):
-    def __init__(self, *, context=10240, **kwargs):
+    def __init__(self, *, context=10240, history_mode="structured", **kwargs):
         super().__init__(**kwargs)
+        self.history_mode = history_mode
         self.limit = context - self.max_tokens - 640
         if not self.mock and not self.raw_hidden:
             raise ValueError("Expected Skywork Reward V2 encoder")
@@ -87,7 +84,7 @@ class OfflineBackend(Backend):
         return super().encode(compact)
 
     def generate(self, state, action, rng, repair=None):
-        chat = messages(state, action, self.limit, repair)
+        chat = messages(state, action, self.limit, repair, self.history_mode)
         if self.mock:
             x, y = map(int, re.findall(r"\d+", state.problem))
             text = {
@@ -146,11 +143,7 @@ class OfflineBackend(Backend):
                 ),
             )
             # Failed drafts stay in the audit log, never expose their guesses as evidence.
-            text = (
-                f"{code}\n[tool ok; verify mathematical assumptions]\n{result}"
-                if ok
-                else "[tool error; no verified result]\n" + result[-500:]
-            )
+            text = code + TOOL_OK + result if ok else TOOL_ERROR + result[-500:]
         with self._usage_lock:
             self.usage.update(usage)
         if previous:
