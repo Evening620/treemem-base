@@ -1,10 +1,6 @@
 """One generation contract per action. No labels or sibling state in requests."""
 
-from dataclasses import replace
-
-from pilot.runtime import PERSONAS
-
-from .history import SOLVE, TOOL_OK, context_for
+from .history import SOLVE, TOOL_OK, activate, query, workflow
 
 TASKS = {
     "reasoning": "Use one direct method. Show the key relation and only the steps needed to obtain the requested value.",
@@ -53,7 +49,10 @@ def task_for(state, action):
     return task + FORMAT
 
 
-def messages(state, action, limit, repair=None, history_mode="structured"):
+def messages(state, action, repair=None):
+    """Puppeteer activation + role query. Only reasoning actions read reasoning results."""
+    reasoning, tools = workflow(state.history)
+    chat = activate(state, action, tools)
     task = task_for(state, action)
     if repair is not None:
         if action != "run_python":
@@ -63,30 +62,6 @@ def messages(state, action, limit, repair=None, history_mode="structured"):
             "Fix the reported error with minimal code. If truncated, simplify the algorithm.\n"
             f"Previous code:\n{repair['code'][-2200:]}\nError:\n{repair['result'][-650:]}"
         )
-    # Reserve space for repair evidence even on a long path.
-    budget = limit - len(task.encode())
-    required = len(state.problem.encode()) + 350
-    if budget < required:
-        if repair is None or limit - len(TASKS[action].encode()) - required < 180:
-            raise ValueError("Problem too long for configured context")
-        room = limit - required - len(TASKS[action].encode()) - 100
-        task = (
-            TASKS[action]
-            + "\nRewrite using this error:\n"
-            + repair["result"].encode()[-room:].decode(errors="ignore")
-        )
-        budget = required
-    if history_mode == "flat":
-        context = replace(state.compact(budget), aime=False).context()
-    elif history_mode == "structured":
-        context = context_for(state, action, budget - len("\n\nCurrent task:\n"))
-    else:
-        raise ValueError(history_mode)
-    return [
-        {
-            "role": "system",
-            "content": PERSONAS[action]
-            + " Follow the current task. Use earlier work as reference. Avoid repeating completed calculations.",
-        },
-        {"role": "user", "content": context + "\n\nCurrent task:\n" + task},
-    ]
+    if action != "run_python":
+        task += f" *Your previous reasoning was: {reasoning}.*"
+    return query(chat, task)

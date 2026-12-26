@@ -74,7 +74,7 @@ class Sampling(unittest.TestCase):
         parent = Branch("2 + 3", aime=True).after("reasoning", "earlier value 16")
         branch = parent.after("reflect", "later value 25")
         sibling = parent.after("modify", "other value 37")
-        text = messages(branch, "summarize", 6528)[1]["content"]
+        text = messages(branch, "summarize")[1]["content"]
         self.assertIn("earlier value 16", text)
         self.assertIn("later value 25", text)
         self.assertNotIn(sibling.history[-1][1], text)

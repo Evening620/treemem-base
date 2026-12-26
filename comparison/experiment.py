@@ -39,7 +39,6 @@ class Config:
     penalty: float = 0.1
     max_tokens: int = 3072
     workers: int = 2
-    history_mode: str = "structured"
 
 
 def method_config(cfg, method):
@@ -73,7 +72,6 @@ def backend_for(cfg, mock):
     opts = {
         "max_tokens": cfg.max_tokens,
         "workers": cfg.workers,
-        "history_mode": cfg.history_mode,
     }
     if mock:
         return OfflineBackend(mock=True, **opts), {}

@@ -3,10 +3,18 @@
 import re
 from collections import Counter
 from dataclasses import dataclass, field, replace
+from functools import cached_property
 
 from pilot.runtime import PERSONAS, STOP, Backend, State, seed
 
-from .history import TOOL_ERROR, TOOL_OK, candidate, verdict
+from .history import (
+    TOOL_ERROR,
+    TOOL_OK,
+    candidate,
+    complete_dialog,
+    router_snapshot,
+    verdict,
+)
 from .prompts import SOLVE, TASKS, messages
 from .sandbox import execute
 
@@ -18,6 +26,8 @@ assert set(ACTIONS) == TASKS.keys() | {STOP}
 
 @dataclass(frozen=True)
 class Branch(State):
+    dialogs: tuple = field(default=(), repr=False)
+    graph_dialogs: tuple = field(default=(), repr=False)
     malformed: bool = False
     # Keep the solver finish reason across intervening tool and support calls.
     solution_truncated: bool = False
@@ -41,10 +51,20 @@ class Branch(State):
                 valid.add("critique")
         return valid
 
-    def after(self, action, text, *, truncated=False):
+    def after(
+        self, action, text, *, truncated=False, chat=None, tool_code=None, tokens=0
+    ):
         if action not in self.legal() or action == STOP:
             raise ValueError(action)
-        nxt = replace(self, history=self.history + ((action, text),))
+        if chat is None:
+            chat = messages(self, action)
+        dialogs, graph = complete_dialog(self, chat, action, text, tool_code, tokens)
+        nxt = replace(
+            self,
+            history=self.history + ((action, text),),
+            dialogs=dialogs,
+            graph_dialogs=graph,
+        )
         if action == "critique":
             return replace(nxt, verdict=verdict(text))
         if action in SOLVE:
@@ -58,41 +78,63 @@ class Branch(State):
             )
         return nxt
 
-    def compact(self, limit):
-        # Qwen byte-level tokens: bound the history by bytes, leave room for chat framing.
-        remaining = limit - len(State(self.problem, self.aime).context().encode())
-        if remaining < 256:
-            raise ValueError("Problem too long for configured context")
-        history = []
-        for role, text in reversed(self.history):
-            remaining -= len(role) + 8
-            if remaining <= 40:
-                break
-            raw = text.encode()
-            if len(raw) > remaining:
-                text = "[...trimmed...] " + raw[-(remaining - 20) :].decode(
-                    errors="ignore"
-                )
-            history.append((role, text))
-            remaining -= len(raw)
-        return replace(self, history=tuple(reversed(history)))
+    @cached_property
+    def router_snapshot(self):
+        return router_snapshot(self)
+
+    def reward_messages(self):
+        return [
+            {"role": role, "content": text} for role, text in self.router_snapshot[0]
+        ]
 
 
 class OfflineBackend(Backend):
-    def __init__(self, *, context=10240, history_mode="structured", **kwargs):
+    def __init__(self, *, context=10240, **kwargs):
         super().__init__(**kwargs)
-        self.history_mode = history_mode
-        self.limit = context - self.max_tokens - 640
         if not self.mock and not self.raw_hidden:
             raise ValueError("Expected Skywork Reward V2 encoder")
 
     def encode(self, state):
-        compact = state.compact(self.limit)
-        self.usage.update(trimmed_states=int(compact.history != state.history))
-        return super().encode(compact)
+        self.usage.update(trimmed_states=int(state.router_snapshot[2]))
+        return super().encode(state, chat=state.reward_messages())
 
-    def generate(self, state, action, rng, repair=None):
-        chat = messages(state, action, self.limit, repair, self.history_mode)
+    def post(self, kind, body):
+        # Preserve the complete prompt whenever vLLM accepts it. Mirror
+        # Puppeteer's longest-message retry only on explicit length errors.
+        chat = body["messages"]
+        for retry in range(10):
+            try:
+                return super().post(kind, body)
+            except RuntimeError as exc:
+                error = str(exc).lower()
+                if (
+                    retry == 9
+                    or "http 400" not in error
+                    or not any(
+                        key in error
+                        for key in (
+                            "maximum context length",
+                            "max_model_len",
+                            "maximum model length",
+                            "context_length_exceeded",
+                            "input tokens",
+                            "maximum number of tokens",
+                        )
+                    )
+                ):
+                    raise
+                if kind == "EMBED":
+                    for message in chat:
+                        text = message["content"]
+                        message["content"] = text[-int(len(text) * 0.75) :]
+                else:
+                    longest = max(chat, key=lambda m: len(m["content"]))
+                    text = longest["content"]
+                    longest["content"] = text[: len(text) // (2 ** (retry + 1))]
+                with self._usage_lock:
+                    self.usage.update(context_retries=1)
+
+    def generate(self, state, action, rng, chat):
         if self.mock:
             x, y = map(int, re.findall(r"\d+", state.problem))
             text = {
@@ -130,7 +172,8 @@ class OfflineBackend(Backend):
 
     def call(self, state, action, rng, previous=None):
         repair = previous.attempts[-1] if previous is not None else None
-        text, usage = self.generate(state, action, rng, repair)
+        chat = messages(state, action, repair)
+        text, usage = self.generate(state, action, rng, chat)
         attempts = ()
         if action == "run_python":
             code, ok, result = execute(text, usage["truncated"])
@@ -161,7 +204,14 @@ class OfflineBackend(Backend):
                 "truncated": previous.generation["truncated"] + usage["truncated"],
             }
         return replace(
-            state.after(action, text, truncated=bool(usage["truncated"])),
+            state.after(
+                action,
+                text,
+                truncated=bool(usage["truncated"]),
+                chat=chat,
+                tokens=usage["prompt"] + usage["completion"],
+                tool_code=attempts[-1]["code"] if attempts else None,
+            ),
             generation=usage,
             attempts=attempts,
         ), usage["prompt"] + usage["completion"]

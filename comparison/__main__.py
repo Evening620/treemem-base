@@ -37,17 +37,12 @@ def main():
         default=0,
         help="Maximum total children per test layer; 0 uses the training limits",
     )
-    parser.add_argument(
-        "--history", choices=("structured", "flat"), default="structured"
-    )
     args = parser.parse_args()
     if args.test_width < 0:
         parser.error("test-width must be nonnegative")
     if min(args.budget, args.depth) < 1:
         parser.error("budget and depth must be positive")
-    cfg = Config(
-        seed=args.seed, budget=args.budget, depth=args.depth, history_mode=args.history
-    )
+    cfg = Config(seed=args.seed, budget=args.budget, depth=args.depth)
     evaluation = evaluation_config(cfg, args.test_width)
     check_runtime()
     mock = args.mode == "mock"
@@ -63,7 +58,7 @@ def main():
         train, test = train[:2], test[:1]
     root = (
         Path("runs")
-        / f"treemem-tree-grpo-brief-{args.history}-{args.mode}-b{cfg.budget}-d{cfg.depth}-s{cfg.seed}"
+        / f"treemem-tree-grpo-brief-puppeteer-{args.mode}-b{cfg.budget}-d{cfg.depth}-s{cfg.seed}"
     )
     test_root = root / f"eval-w{args.test_width}-b{evaluation.budget}"
     print(
@@ -99,6 +94,7 @@ def main():
     manifest = {
         "method": METHOD,
         "prompt": "brief-v1",
+        "history": "puppeteer",
         "sampling": "without_replacement_per_parent",
         "actions": list(ACTIONS),
         "config": asdict(cfg),

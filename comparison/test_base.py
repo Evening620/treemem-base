@@ -32,7 +32,7 @@ class Base(unittest.TestCase):
         self.assertEqual(len({TASKS[x] for x in SOLVE}), 5)
         self.assertNotIn("run_python", self.state.legal(True))
         for role in TASKS:
-            system, user = messages(self.state, role, 6528)
+            system, user = messages(self.state, role)
             self.assertIn(TASKS[role], user["content"])
             self.assertEqual("0 to 999" in user["content"], role in SOLVE)
 
@@ -41,11 +41,12 @@ class Base(unittest.TestCase):
             for row in split:
                 st = Branch(row["problem"], aime=True).after("reasoning", "z" * 18000)
                 for role in TASKS:
-                    m = messages(st, role, 6528)
-                    self.assertLess(len(str(m).encode()), 7168)
-                messages(
-                    st, "run_python", 6528, {"code": "x" * 8000, "result": "y" * 5000}
-                )
+                    m = messages(st, role)
+                    self.assertIn(row["problem"], m[0]["content"])
+                    self.assertLessEqual(
+                        sum(len(x["content"]) for x in st.reward_messages()), 12000
+                    )
+                messages(st, "run_python", {"code": "x" * 8000, "result": "y" * 5000})
 
     def test_sandbox(self):
         ok = execute(
@@ -66,12 +67,11 @@ class Base(unittest.TestCase):
         self.assertFalse(execute("print(2+3)", True)[1])
 
     def test_repair_and_reservation(self):
-        def fake(st, action, rng, repair):
+        def fake(st, action, rng, chat):
+            repair = "Previous code:" in chat[-1]["content"]
             if repair:
-                self.assertIn("literal", repair["result"])
-                self.assertIn(
-                    "print(6)", messages(st, action, 6528, repair)[1]["content"]
-                )
+                self.assertIn("literal", chat[-1]["content"])
+                self.assertIn("print(6)", chat[-1]["content"])
             return ("print(2+3)" if repair else "print(6)"), dict(
                 calls=1, prompt=3, completion=4, truncated=0, cached=0
             )

@@ -154,15 +154,20 @@ class Backend:
             detail = exc.read(1500).decode(errors="replace")
             raise RuntimeError(f"{url} HTTP {exc.code}: {detail}") from exc
 
-    def encode(self, state):
+    def encode(self, state, *, chat=None):
         if self.mock:
-            ids = hashlib.sha256(state.context().encode()).digest()
-            vector, n = [x - 127.5 for x in ids], len(state.context().split())
+            text = (
+                state.context()
+                if chat is None
+                else json.dumps(chat, ensure_ascii=False)
+            )
+            ids = hashlib.sha256(text.encode()).digest()
+            vector, n = [x - 127.5 for x in ids], len(text.split())
         else:
             body = {"model": self.encoder, "encoding_format": "float"}
             if self.raw_hidden:
                 body.update(
-                    messages=state.reward_messages(),
+                    messages=state.reward_messages() if chat is None else chat,
                     normalize=False,
                     add_generation_prompt=False,
                     add_special_tokens=False,

@@ -1,81 +1,17 @@
 import unittest
-from dataclasses import replace
+from unittest.mock import patch
+
+from pilot.runtime import SKYWORK, Backend
 
 from .agents import Branch, OfflineBackend
-from .history import TOOL_OK, context_for, workflow
-from .prompts import TASKS, messages, task_for
+from .history import TOOL_ERROR, TOOL_OK, query
+from .prompts import messages, task_for
 
 
 class HistoryTests(unittest.TestCase):
     def setUp(self):
         self.root = Branch("2 + 3", aime=True)
         self.start = self.root.after("reasoning", r"First attempt: \boxed{4}")
-
-    def test_siblings_and_repeated_agent(self):
-        left = self.start.after("critique", "FAIL missed one")
-        right = self.start.after("reflect", r"Sibling only \boxed{7}")
-        body = context_for(left, "reasoning", 1500)
-        self.assertIn("your previous attempt", body)
-        self.assertEqual(body.count("First attempt"), 1)
-        self.assertIn("FAIL on #1", body)
-        self.assertNotIn("Sibling only", body)
-        self.assertNotIn("missed one", context_for(right, "summarize", 1500))
-        self.assertEqual(self.start.submission, "4")
-        self.assertEqual(left.submission, "")
-
-    def test_reviews_follow_steps_not_numbers(self):
-        state = self.start.after("run_python", "print(2+3)" + TOOL_OK + "5")
-        state = state.after("critique", "FAIL wrong").after(
-            "modify", r"retry \boxed{4}"
-        )
-        state = state.after("critique", "UNKNOWN verify again")
-        entries = workflow(state)
-        self.assertEqual([e.target for e in entries if e.target], [1, 4])
-        for role in ("summarize", "conclude"):
-            body = context_for(state, role, 1500)
-            self.assertIn("#1 reasoning: 4 (FAIL)", body)
-            self.assertIn("#4 modify: 4 (UNKNOWN)", body)
-        self.assertNotIn("First attempt", context_for(state, "reflect", 1500))
-        self.assertNotIn("FAIL wrong", context_for(state, "reflect", 1500))
-
-    def test_compaction_and_malformed_answer(self):
-        state = self.start.after("critique", "FAIL " + "错" * 5000)
-        state = state.after("modify", "start" + "长" * 6000 + "end")
-        self.assertEqual(state.submission, "")
-        for role in TASKS:
-            body = context_for(state, role, 850)
-            self.assertLessEqual(len(body.encode()), 850)
-        body = context_for(state, "summarize", 850)
-        for item in ("4 (FAIL)", "invalid format", "start", "end", "trimmed"):
-            self.assertIn(item, body)
-
-    def test_role_views(self):
-        state = self.root.after("planning", "PLAN").after(
-            "run_python", "CODE" + TOOL_OK + "RESULT"
-        )
-        state = state.after("reasoning", r"derive \boxed{5}")
-        self.assertEqual(context_for(state, "planning", 900), "Problem:\n2 + 3")
-        reasoning = context_for(state, "reasoning", 900)
-        self.assertIn("RESULT", reasoning)
-        self.assertNotIn("CODE", reasoning)
-        critique = context_for(state, "critique", 900)
-        self.assertNotIn("PLAN", critique)
-        self.assertIn("CODE", critique)
-        self.assertIn("math unverified", critique)
-
-    def test_flat_and_router_compatibility(self):
-        task = task_for(self.start, "reflect")
-        original = replace(
-            self.start.compact(6528 - len(task.encode())), aime=False
-        ).context()
-        flat = messages(self.start, "reflect", 6528, history_mode="flat")
-        self.assertEqual(flat[1]["content"], original + "\n\nCurrent task:\n" + task)
-        self.assertNotEqual(flat, messages(self.start, "reflect", 6528))
-        vectors = [
-            OfflineBackend(mock=True, history_mode=m).encode(self.start)
-            for m in ("flat", "structured")
-        ]
-        self.assertTrue(vectors[0].equal(vectors[1]))
 
     def test_solver_state_and_support(self):
         cut = self.root.after("reasoning", r"intermediate \boxed{5}", truncated=True)
@@ -97,8 +33,6 @@ class HistoryTests(unittest.TestCase):
         )
 
     def test_generation_length_signal(self):
-        from unittest.mock import patch
-
         backend = OfflineBackend(mock=True)
         with patch.object(
             backend,
@@ -109,4 +43,135 @@ class HistoryTests(unittest.TestCase):
             ),
         ):
             branch, _ = backend.call(self.root, "reasoning", 7)
-        self.assertIn("cut off", messages(branch, "summarize", 6528)[1]["content"])
+        self.assertIn("cut off", messages(branch, "summarize")[1]["content"])
+
+    def test_root_and_tool_workflow(self):
+        self.assertEqual(
+            self.root.reward_messages(),
+            [
+                {
+                    "role": "system",
+                    "content": "You are an assistant. Your task is to 2 + 3",
+                }
+            ],
+        )
+        plan = self.root.after("planning", "Use addition.")
+        self.assertNotIn("Use addition.", messages(plan, "run_python")[-1]["content"])
+        tool = plan.after("run_python", "print(2+3)" + TOOL_OK + "5")
+        system, user = messages(tool, "conclude")
+        self.assertIn("Now your question is: 2 + 3", system["content"])
+        self.assertIn(r"Successful Action: run_python\nResult: 5", system["content"])
+        self.assertNotIn("print(2+3)", system["content"])
+        self.assertNotIn("Use addition.", system["content"])
+        self.assertIn(
+            r"*Your previous reasoning was: ['Successful Action: planning\nResult: Use addition.'].*",
+            user["content"],
+        )
+        self.assertNotIn("run_python", user["content"])
+        failed = plan.after("run_python", TOOL_ERROR + "exception")
+        self.assertNotIn("exception", str(messages(failed, "reflect")))
+        self.assertIn(
+            "You have get results from run_python: 5", str(tool.reward_messages())
+        )
+
+    def test_role_reactivation_and_repeated_router_role(self):
+        mid = self.start.after("run_python", "code" + TOOL_OK + "5")
+        chat = messages(mid, "reasoning")
+        self.assertEqual(
+            [m["role"] for m in chat], ["system", "user", "assistant", "user"]
+        )
+        self.assertIn("Result: 5", chat[0]["content"])
+        self.assertEqual(chat[2]["content"], str((self.start.history[0][1], 0)))
+        self.assertIn("First attempt", chat[-1]["content"])
+        end = mid.after("reasoning", "Final computation")
+        router = end.reward_messages()
+        self.assertEqual(router[:5], router[-5:])
+        self.assertEqual(len(router), 14)
+        self.assertTrue(
+            all(
+                "Your previous reasoning" not in m["content"]
+                for m in router
+                if m["role"] == "user"
+            )
+        )
+        self.assertEqual(router[-1]["content"], str(("Final computation", 0)))
+        self.assertNotIn("Final computation", str(mid.reward_messages()))
+        sibling = mid.after("reflect", "unrelated")
+        self.assertIn("unrelated", str(sibling.reward_messages()))
+        self.assertNotIn("unrelated", str(end.reward_messages()))
+        self.assertEqual(len(messages(mid, "reflect")), 2)
+
+    def test_exact_mask_and_tail(self):
+        chat = [{"role": "system", "content": "sys"}]
+        query(chat, "abc")
+        query(chat, "abc")
+        query(chat, "def")
+        self.assertEqual(chat[-1]["content"], "abcdef")
+        sample = [
+            {"role": "system", "content": "SYS *keep*"},
+            {"role": "user", "content": "a *hide* b *second* c"},
+        ]
+        raw = self.root.after("reasoning", "short", chat=sample).reward_messages()
+        state = self.root.after("reasoning", "a" * 16000 + "END", chat=sample)
+        self.assertEqual(raw[1]["content"], "a  b  c")
+        self.assertIn("*keep*", raw[0]["content"])
+        limited = state.reward_messages()
+        self.assertEqual(len(limited[2]["content"]), int(int(16010 * 0.75) * 0.75))
+        self.assertTrue(limited[2]["content"].endswith("END', 0)"))
+        self.assertEqual(state.reward_messages(), limited)
+        self.assertEqual(len(dict(state.dialogs)["reasoning"][-1][1]), 16010)
+
+    def test_real_request_boundary(self):
+        with patch.dict("os.environ", {"EMBED_MODEL": SKYWORK, "EMBED_DIM": "4096"}):
+            backend = OfflineBackend()
+        data = {
+            "choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 3, "completion_tokens": 1},
+        }
+        with patch.object(Backend, "post", return_value=data) as send:
+            nxt, _ = backend.call(self.start, "reflect", 1)
+            kind, body = send.call_args.args
+            self.assertEqual(kind, "AGENT")
+            self.assertEqual(body["messages"], messages(self.start, "reflect"))
+        vec = {"usage": {"prompt_tokens": 42}, "data": [{"embedding": [2.0] * 4096}]}
+        with patch.object(Backend, "post", return_value=vec) as send:
+            backend.encode(nxt)
+            kind, body = send.call_args.args
+            self.assertEqual(kind, "EMBED")
+            self.assertEqual(body["messages"], nxt.reward_messages())
+            self.assertFalse(body["add_generation_prompt"])
+            self.assertFalse(body["normalize"])
+            self.assertEqual(body["messages"][-1]["content"], str(("ok", 4)))
+            self.assertNotIn("Your previous reasoning", str(body))
+
+    def test_overflow_retry_is_local(self):
+        backend = OfflineBackend(mock=True)
+        before = self.start.reward_messages()
+        chat = messages(self.start, "reflect")
+        length = max(len(m["content"]) for m in chat)
+        with patch.object(
+            Backend,
+            "post",
+            side_effect=[RuntimeError("HTTP 400 maximum context length"), {}],
+        ) as post:
+            backend.post("AGENT", {"messages": chat})
+            self.assertEqual(post.call_count, 2)
+        self.assertLess(max(len(m["content"]) for m in chat), length)
+        self.assertEqual(self.start.reward_messages(), before)
+        with patch.object(Backend, "post", side_effect=RuntimeError("HTTP 400 other")):
+            with self.assertRaises(RuntimeError):
+                backend.post("AGENT", {"messages": chat})
+
+    def test_graph_trimming_does_not_shorten_agent_memory(self):
+        first = self.root.after("reasoning", "a" * 10000, tokens=12)
+        second = first.after("reflect", "b" * 8000, tokens=12)
+        third = second.after("conclude", "ok", tokens=12)
+        self.assertEqual(
+            [
+                len(x["content"])
+                for x in third.reward_messages()
+                if x["role"] == "assistant"
+            ],
+            [4221, 3378, 7],
+        )
+        self.assertEqual(len(messages(third, "reasoning")[2]["content"]), 10008)
