@@ -1,4 +1,4 @@
-"""TreeMem baseline. Fresh Stable router per configuration, frozen AIME25 test."""
+"""TreeMem baseline. Fresh V1.5 Tree-GRPO router per configuration, frozen AIME25 test."""
 
 import argparse
 import fcntl
@@ -14,7 +14,7 @@ from .data import datasets
 from .experiment import Config, backend_for, method_metadata, phase, write
 from .sandbox import TOOL_VERSIONS, check_runtime
 
-METHOD = "tree_grpo_stable"
+METHOD = "tree_grpo"
 
 
 def evaluation_config(cfg, width):
@@ -34,7 +34,7 @@ def main():
     parser.add_argument(
         "--test-width",
         type=int,
-        default=4,
+        default=0,
         help="Maximum total children per test layer; 0 uses the training limits",
     )
     parser.add_argument(
@@ -63,9 +63,16 @@ def main():
         train, test = train[:2], test[:1]
     root = (
         Path("runs")
-        / f"treemem-base-wor-{args.history}-{args.mode}-b{cfg.budget}-d{cfg.depth}-s{cfg.seed}"
+        / f"treemem-tree-grpo-brief-{args.history}-{args.mode}-b{cfg.budget}-d{cfg.depth}-s{cfg.seed}"
     )
     test_root = root / f"eval-w{args.test_width}-b{evaluation.budget}"
+    print(
+        "router",
+        method_metadata(cfg, METHOD),
+        "test budget",
+        evaluation.budget,
+        flush=True,
+    )
     print("test output", test_root, flush=True)
     print(
         METHOD,
@@ -91,6 +98,7 @@ def main():
     )
     manifest = {
         "method": METHOD,
+        "prompt": "brief-v1",
         "sampling": "without_replacement_per_parent",
         "actions": list(ACTIONS),
         "config": asdict(cfg),

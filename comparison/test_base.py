@@ -7,14 +7,13 @@ from unittest.mock import patch
 
 import torch
 
+from .__main__ import METHOD
 from .agents import ACTIONS, Branch, OfflineBackend
 from .data import datasets
 from .experiment import Config, phase
 from .prompts import SOLVE, TASKS, messages
 from .rollout import network, run_question
 from .sandbox import execute
-
-METHOD = "tree_grpo_stable"
 
 
 class Base(unittest.TestCase):

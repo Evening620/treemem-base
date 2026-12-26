@@ -3,7 +3,7 @@ from dataclasses import replace
 
 from .agents import Branch, OfflineBackend
 from .history import TOOL_OK, context_for, workflow
-from .prompts import FORMAT, TASKS, messages
+from .prompts import TASKS, messages, task_for
 
 
 class HistoryTests(unittest.TestCase):
@@ -64,7 +64,7 @@ class HistoryTests(unittest.TestCase):
         self.assertIn("math unverified", critique)
 
     def test_flat_and_router_compatibility(self):
-        task = TASKS["reflect"] + FORMAT
+        task = task_for(self.start, "reflect")
         original = replace(
             self.start.compact(6528 - len(task.encode())), aime=False
         ).context()
@@ -76,3 +76,37 @@ class HistoryTests(unittest.TestCase):
             for m in ("flat", "structured")
         ]
         self.assertTrue(vectors[0].equal(vectors[1]))
+
+    def test_solver_state_and_support(self):
+        cut = self.root.after("reasoning", r"intermediate \boxed{5}", truncated=True)
+        support = cut.after("question", "check parity")
+        self.assertIn("cut off", task_for(support, "modify"))
+        self.assertNotIn("cut off", task_for(self.start, "modify"))
+        fixed = support.after("modify", r"done \boxed{5}")
+        self.assertIn("existing candidate", task_for(fixed, "reflect"))
+        failed = fixed.after("critique", "FAIL counterexample")
+        self.assertIn("reported flaw", task_for(failed, "modify"))
+        self.assertNotIn("cut off", task_for(fixed, "reflect"))
+        self.assertIn("one short solution", task_for(self.root, "reflect"))
+        tool = self.root.after("run_python", "print(2+3)" + TOOL_OK + "5")
+        self.assertIn("use its result directly", task_for(tool, "conclude"))
+        self.assertNotIn("600 tokens", task_for(tool, "question"))
+        self.assertNotIn(
+            "cut off",
+            task_for(self.root.after("planning", "plan", truncated=True), "reasoning"),
+        )
+
+    def test_generation_length_signal(self):
+        from unittest.mock import patch
+
+        backend = OfflineBackend(mock=True)
+        with patch.object(
+            backend,
+            "generate",
+            return_value=(
+                "partial",
+                dict(calls=1, prompt=20, completion=3072, truncated=1),
+            ),
+        ):
+            branch, _ = backend.call(self.root, "reasoning", 7)
+        self.assertIn("cut off", messages(branch, "summarize", 6528)[1]["content"])

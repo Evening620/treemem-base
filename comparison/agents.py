@@ -19,6 +19,8 @@ assert set(ACTIONS) == TASKS.keys() | {STOP}
 @dataclass(frozen=True)
 class Branch(State):
     malformed: bool = False
+    # Keep the solver finish reason across intervening tool and support calls.
+    solution_truncated: bool = False
     generation: dict = field(default_factory=dict, compare=False, repr=False)
 
     attempts: tuple = field(default=(), compare=False, repr=False)
@@ -39,7 +41,7 @@ class Branch(State):
                 valid.add("critique")
         return valid
 
-    def after(self, action, text):
+    def after(self, action, text, *, truncated=False):
         if action not in self.legal() or action == STOP:
             raise ValueError(action)
         nxt = replace(self, history=self.history + ((action, text),))
@@ -47,7 +49,13 @@ class Branch(State):
             return replace(nxt, verdict=verdict(text))
         if action in SOLVE:
             ans = candidate(text, self.aime)
-            return replace(nxt, answer=ans, verdict="", malformed=not ans)
+            return replace(
+                nxt,
+                answer=ans,
+                verdict="",
+                malformed=not ans,
+                solution_truncated=truncated,
+            )
         return nxt
 
     def compact(self, limit):
@@ -153,7 +161,9 @@ class OfflineBackend(Backend):
                 "truncated": previous.generation["truncated"] + usage["truncated"],
             }
         return replace(
-            state.after(action, text), generation=usage, attempts=attempts
+            state.after(action, text, truncated=bool(usage["truncated"])),
+            generation=usage,
+            attempts=attempts,
         ), usage["prompt"] + usage["completion"]
 
     def expand(self, requests, spare):

@@ -4,66 +4,63 @@ from dataclasses import replace
 
 from pilot.runtime import PERSONAS
 
-from .history import SOLVE, context_for
+from .history import SOLVE, TOOL_OK, context_for
 
 TASKS = {
-    "reasoning": (
-        "Build a derivation from the original constraints. State the key relation, "
-        "work through the necessary cases and check the result by substitution or a bound. "
-        "Continue useful partial work, but independently verify inherited numbers."
-    ),
-    "reflect": (
-        "Independently audit the argument. Pick its most fragile assumption and test it "
-        "using a different method, boundary case or invariant. Show the check and its outcome. "
-        "If the history is empty, construct a solution and cross-check it. "
-        "Resolve any disagreement before choosing a result."
-    ),
-    "summarize": (
-        "Reconcile the work on this path. Identify what has been established and what is missing. "
-        "Compare conflicting values against the original constraints, bridge the gap, and present "
-        "a short coherent derivation. If no usable progress exists, derive the missing result."
-    ),
-    "conclude": (
-        "Complete the solution efficiently. Check the exact quantity requested, signs, domain, "
-        "endpoints, duplicates and any required simplification. Show why the chosen value satisfies "
-        "the problem. Distinguish intermediate tool output from the requested integer."
-    ),
-    "modify": (
-        "Locate the earliest unsupported step or missing format in the previous attempt. Explain "
-        "the defect, replace that step, recompute dependent quantities and verify against the original "
-        "conditions. If the result survives scrutiny, show why. Do not change it arbitrarily."
-    ),
-    "planning": "Outline a concise plan. Stop before numerical calculations or the final answer.",
-    "question": "Ask one intermediate question and answer it with evidence. Do not solve the whole problem. Include both Question and Sub-answer.",
-    "critique": (
-        "Check the latest candidate against the problem independently. Begin with PASS, FAIL or UNKNOWN. "
-        "PASS requires a concrete check. For FAIL give the first wrong step and evidence. "
-        "Use UNKNOWN if verification is incomplete. Do not replace the candidate."
-    ),
-    "run_python": (
-        "Write only executable Python to derive or independently verify a useful quantity. "
-        "Use math, itertools, fractions, functools or sympy. No host files, input or network. "
-        "Check the domain and substitute results into the original equations with assertions. For numeric roots check bracketing and residuals before rounding. Print a concise computed result. "
-        "Do not print guessed constants or rely on a remembered answer."
-    ),
+    "reasoning": "Use one direct method. Show the key relation and only the steps needed to obtain the requested value.",
+    "reflect": "Check one decisive assumption or computation and state its effect on the result. Avoid a second derivation.",
+    "summarize": "Combine the strongest available evidence in 2–4 sentences. Fill only the decisive gap.",
+    "conclude": "Identify the requested quantity, do the last calculation and finish in at most four short sentences or equations.",
+    "modify": "Fix one specific error and its immediate consequences. If only the final format is missing, supply it with a short justification.",
+    "planning": "List at most three short steps naming the key relation or algorithm. Stop before calculations or the answer.",
+    "question": "Ask one useful subquestion and answer it in at most three sentences. Stop before solving the full problem.",
+    "critique": "Begin with PASS, FAIL or UNKNOWN. Give one concrete check or counterexample in at most three sentences. Use UNKNOWN if inconclusive. Do not replace the answer.",
+    "run_python": "Output only short executable Python. Use one direct algorithm and print the computed quantity. Prefer a compact formula, loop or recurrence. No prose, large tables, guessed constants, files, network or input().",
 }
 FORMAT = (
-    r" Give concise mathematical evidence before exactly one final LaTeX \boxed{answer}, "
-    "where answer is an integer from 0 to 999. Never just repeat a number. "
-    "A successful program run confirms execution only. Check that it models this problem."
+    " Finish within the token limit. Aim for under 600 tokens. Give one concise mathematical justification. "
+    "Do not box intermediate results. Once the requested value is established, end immediately with exactly "
+    r"one LaTeX \boxed{answer} containing an integer from 0 to 999. "
+    "If you cannot justify an answer, state the unresolved step briefly and stop without guessing."
 )
 
 
-def messages(state, action, limit, repair=None, history_mode="structured"):
+def solver_context(state):
+    if not state.history:
+        return "Use one short solution from the given constraints. Skip restating the problem."
+    if state.solution_truncated:
+        return (
+            "The latest solution was cut off. Continue from its last sound step without restarting. "
+            "Focus on finishing. Any earlier box may be intermediate."
+        )
+    if state.verdict == "FAIL":
+        return "Address the reported flaw first. Keep unaffected steps."
+    if state.answer:
+        return "Check the existing candidate once. If supported, keep it and finish immediately."
+    return "Reuse sound partial work. Complete only the missing steps by the shortest direct method."
+
+
+def task_for(state, action):
     task = TASKS[action]
-    if action in SOLVE:
-        task += FORMAT
+    if action not in SOLVE:
+        return task
+    task += " " + solver_context(state)
+    if any(role == "run_python" and TOOL_OK in text for role, text in state.history):
+        task += (
+            " For a successful program, check what it computed. If it matches the target, "
+            "use its result directly. Do not expand a table or repeat the enumeration by hand."
+        )
+    return task + FORMAT
+
+
+def messages(state, action, limit, repair=None, history_mode="structured"):
+    task = task_for(state, action)
     if repair is not None:
         if action != "run_python":
             raise ValueError("Only Python can be repaired")
         task += (
             "\nRepair the failed attempt below. Return the full corrected program, including print. "
-            "Use the error to correct the cause and check the calculation.\n"
+            "Fix the reported error with minimal code. If truncated, simplify the algorithm.\n"
             f"Previous code:\n{repair['code'][-2200:]}\nError:\n{repair['result'][-650:]}"
         )
     # Reserve space for repair evidence even on a long path.
@@ -89,7 +86,7 @@ def messages(state, action, limit, repair=None, history_mode="structured"):
         {
             "role": "system",
             "content": PERSONAS[action]
-            + " Follow the current task. Treat earlier outputs as unverified reference material.",
+            + " Follow the current task. Use earlier work as reference. Avoid repeating completed calculations.",
         },
         {"role": "user", "content": context + "\n\nCurrent task:\n" + task},
     ]

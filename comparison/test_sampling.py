@@ -4,13 +4,11 @@ from unittest.mock import patch
 
 import torch
 
-from .__main__ import evaluation_config
+from .__main__ import METHOD, evaluation_config
 from .agents import ACTIONS, Branch, OfflineBackend
 from .experiment import Config
 from .prompts import messages
 from .rollout import network, pick, rollout
-
-METHOD = "tree_grpo_stable"
 
 
 class Sampling(unittest.TestCase):
@@ -80,3 +78,22 @@ class Sampling(unittest.TestCase):
         self.assertIn("earlier value 16", text)
         self.assertIn("later value 25", text)
         self.assertNotIn(sibling.history[-1][1], text)
+
+    def test_v15_tree_grpo(self):
+        from .experiment import method_metadata
+
+        cfg = Config()
+        self.assertEqual(METHOD, "tree_grpo")
+        self.assertIsInstance(self.net.input_norm, torch.nn.Identity)
+        self.assertEqual(
+            method_metadata(cfg, METHOD),
+            {
+                "algorithm": "tree_grpo",
+                "input_norm": "identity",
+                "lr": 1e-4,
+                "entropy": 0.01,
+                "clip_grad_norm": 1.0,
+                "optimizer_steps_per_question": 2,
+            },
+        )
+        self.assertEqual((cfg.budget, cfg.depth, cfg.max_tokens), (32, 5, 3072))

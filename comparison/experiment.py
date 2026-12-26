@@ -232,6 +232,8 @@ def phase(folder, method, backend, cfg, rows, train, *, weights=None):
             stats = record["routing"]
             print(
                 f"{method} {name} {i + 1}/{len(rows)} {row['id']} calls={record['usage']['calls']} "
+                f"cuts={record['usage'].get('truncated', 0)}/{record['usage']['calls']} "
+                f"completion={record['usage']['completion']} "
                 f"leaves={len(record['leaves'])} tokens={record['agent_tokens']} ok={record['ok']} "
                 f"H={stats['mean_entropy']:.5f} pmax={stats['mean_pmax']:.5f} "
                 f"root_H={stats['root_entropy']:.5f} root_pmax={stats['root_pmax']:.5f} "
