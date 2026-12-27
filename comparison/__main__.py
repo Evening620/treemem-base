@@ -12,6 +12,7 @@ import torch
 from .agents import ACTIONS
 from .data import datasets
 from .experiment import Config, backend_for, method_metadata, phase, write
+from .memory import RoutingMemory
 from .sandbox import TOOL_VERSIONS, check_runtime
 
 METHOD = "tree_grpo_stable"
@@ -37,6 +38,7 @@ def main():
         default=4,
         help="Maximum total children per test layer; 0 uses the training limits",
     )
+    parser.add_argument("--memory", choices=["off", "global", "state"], default="off")
     args = parser.parse_args()
     if args.test_width < 0:
         parser.error("test-width must be nonnegative")
@@ -48,7 +50,12 @@ def main():
     mock = args.mode == "mock"
     if mock:
         toy = [
-            dict(id=f"toy-{i}", problem=f"{i} + 2", answer=str(i + 2), hash=str(i))
+            {
+                "id": f"toy-{i}",
+                "problem": f"{i} + 2",
+                "answer": str(i + 2),
+                "hash": str(i),
+            }
             for i in range(8)
         ]
         train, test = toy[:5], toy[5:]
@@ -61,6 +68,8 @@ def main():
         / f"treemem-base-wor-{args.mode}-b{cfg.budget}-d{cfg.depth}-s{cfg.seed}"
     )
     test_root = root / f"eval-w{args.test_width}-b{evaluation.budget}"
+    if args.memory != "off":
+        test_root = root / f"{test_root.name}-mem-{args.memory}"
     print("test output", test_root, flush=True)
     print(
         METHOD,
@@ -123,6 +132,13 @@ def main():
             "train_config": "../config.json",
             "checkpoint_sha256": hashlib.sha256(checkpoint.read_bytes()).hexdigest(),
         }
+        memory = None
+        if args.memory != "off":
+            memory = RoutingMemory(training, args.memory)
+            test_manifest["memory"] = args.memory
+            test_manifest["memory_sha256"] = hashlib.sha256(
+                json.dumps(sorted(memory.table.items(), key=repr)).encode()
+            ).hexdigest()
         test_path = test_root / "config.json"
         if test_path.exists():
             if json.loads(test_path.read_text()) != test_manifest:
@@ -138,6 +154,7 @@ def main():
             evaluation,
             test,
             False,
+            memory=memory,
             weights=root / "router.pt",
         )
         print("test", sum(r["ok"] for r in result), "/", len(test))

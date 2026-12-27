@@ -1,0 +1,1 @@
+{"action": "run_python", "prompt": "You have chosen to write and run Python code. Please write generic Python code in the parameter to solve this type of problems using only standard python libraries. Make sure you use the 'print' function for all output when relevant. Return in json format. Example: {\"action\": \"run_python\", \"parameter\": \"print('Hello, World!')\"}"}

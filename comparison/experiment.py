@@ -168,7 +168,7 @@ def summarize(rows):
     }
 
 
-def phase(folder, method, backend, cfg, rows, train, *, weights=None):
+def phase(folder, method, backend, cfg, rows, train, *, weights=None, memory=None):
     name = "train" if train else "aime25"
     logs = folder / name
     logs.mkdir(parents=True, exist_ok=True)
@@ -204,7 +204,7 @@ def phase(folder, method, backend, cfg, rows, train, *, weights=None):
         else:
             print(f"[开始] {method} {name} {i + 1}/{len(rows)} {row['id']}", flush=True)
             begin = time.monotonic()
-            record = run_question(net, opt, backend, row, method, cfg, train)
+            record = run_question(net, opt, backend, row, method, cfg, train, memory)
             record["seconds"] = time.monotonic() - begin
             write(path, record)
             if train:

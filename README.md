@@ -1,6 +1,6 @@
 # TreeMem Base
 
-基于 V1.5 Tree-GRPO Stable 的独立数学推理实验。默认从头训练 Router，按固定顺序打乱 AIME24 的 30 题训练一次，冻结后评估 AIME25 的 30 题。包含两份带哈希校验的数据文件（math-ai/aime24、math-ai/aime25）。沿用 Puppeteer 的策略网络、分层信用分配及 Skywork 服务。没有跨题记忆，不需要旧版源码、历史结果或 Router 权重。
+基于 V1.5 Tree-GRPO Stable 的独立数学推理实验。默认从头训练 Router，按固定顺序打乱 AIME24 的 30 题训练一次，冻结后评估 AIME25 的 30 题。包含两份带哈希校验的数据文件（math-ai/aime24、math-ai/aime25）。沿用 Puppeteer 的策略网络、分层信用分配及 Skywork 服务。默认关闭跨题记忆，不需要旧版源码、历史结果或 Router 权重。
 
 ## AutoDL 双终端
 
@@ -56,3 +56,39 @@ bash 02_run.sh full --test-width 0
 默认训练目录 runs/treemem-base-wor-full-b32-d5-s7/ 保存 train.json、router.pt 和 checkpoint.pt。测试摘要分别在 eval-w4-b20/aime25.json 和 eval-w0-b32/aime25.json。比较 correct、any_correct_rate、mean_calls、agent_tokens。每条边 prob 是去除同父已抽动作前的策略概率，draw_prob 是当前抽样条件概率。根基线和熵使用原合法分布，GRPO 更新按每次抽样的剩余动作集合计算概率比。
 
 Summarize 只收到题干和截短后的本路径历史。它能比较同路径不同步骤产生的候选值与工具输出，看不到其他路径。跨分支汇总由有效叶子投票处理，同票按遍历先后决定。
+
+## 冻结 Router 的跨题记忆消融
+
+在服务就绪后执行。三个模式共用本版本同一训练检查点，测试目录分开。旧版源码哈希不同，已有同名训练目录需要先保留到其他位置。
+
+```bash
+for seed in 7 17 27; do
+    for mode in off global state; do
+        bash 02_run.sh full --seed "$seed" --memory "$mode" || exit 1
+    done
+    python3 compare_memory.py "runs/treemem-base-wor-full-b32-d5-s${seed}/eval-w4-b20"
+done
+```
+
+- off 使用原路由。global 按角色统计偏好。state 额外匹配上一步角色、是否有答案、验证结论、是否处在最后一轮。根节点在相同 final 下共享偏好，不区分题型。
+- 只从训练日志中至少两条子边的决策取样。用子树 value 减去同父子边均值，同题同键同角色先平均，再将各题结果相加除以支持题数加 3。单分支没有同状态对照，跳过。未见的键或动作偏置为零。测试不写回。
+- 对合法概率乘 exp(bias) 后归一化，再执行原无放回抽样。父节点优先级和目标宽度仍用原始熵。路径、终止和工具修复会改变实际消耗。测试 decisions 记录 base_entropy 和调整后的 entropy，memory 中 base_prob、bias、support 的顺序对应训练配置 actions。
+- 脚本报告每题平均调用和 token、含正确叶子的题数、胜负题号、动作序列变化题数。changed_prob 统计同状态下概率分布总变差距离超过 1e-6 的决策数，mean_tv 为平均距离。主要看 state 相对 off 和 global 的最终投票准确率，同时检查成本。跨种子先按题平均差值，再按题做配对 bootstrap，避免把同题多次采样视为独立样本。仅用训练集内部划分调参。
+
+## 从第一版训练日志做两阶段混合检索（E5）
+
+等原实验释放锁。在已有第一版 memory 接口的服务器仓库根目录添加 03_hybrid.sh 和 hybrid.py，保留当次训练的源码和 runs。单独的脚本不参与原训练入口的源码哈希。默认全量实验示例：
+
+```bash
+RUN=runs/treemem-base-wor-full-b32-d5-s7
+bash 03_hybrid.sh inspect "$RUN"
+# 后两步要求原服务已就绪
+bash 03_hybrid.sh build "$RUN" --k 5 --tau 0.75
+bash 03_hybrid.sh eval "$RUN" --width 4 --k 5 --tau 0.75 --temperature 0.1 --strength 1
+```
+
+输出在 RUN/hybrid/签名/ 下。签名包含训练配置、逐题训练日志和 hybrid.py。向量按节点缓存，测试按题续跑。同一签名改变 K、温度或阈值无需重编码。
+
+1. inspect 离线重放训练日志。structure.json 的 forks 为多分支决策数，value_signal 为子树价值不同的分叉数，correctness_signal 用同样的逐层均值去掉 token 惩罚后再统计。loo_bucket 和 loo_global 是在相同可覆盖的非平局动作对上，用其余训练题预测留出题的动作优劣，预测平局计半分，先题内再跨题平均。结合 covered_pairs、unequal_pairs 和 covered_questions 判断覆盖。训练策略随时间变化且不同动作的下游采样不同，这是探索性相关信号。
+2. build 只重编码训练题的多分支父状态，复用已记录的工具输出。bank.pt 保存归一化向量、来源、结构键和同父相对价值，保留零差异分叉。每个键使用有无答案、verdict、阶段和完整合法动作集合。最后一步优先标为 final。calibration 文件统计去除同题后的最近邻余弦分位数和命中数。loo_hit_ranking 只在命中且实际价值有差异的动作对上计算，未采样动作偏置为零，与 inspect 覆盖范围不同。用训练题确定阈值，避免按 AIME25 成绩挑参数。
+3. eval 复用当前决策的原始编码，在桶内取余弦至少 tau 的前 K 条。对各动作在观测过它的邻居中按 softmax(sim/temperature) 加权，概率乘 exp(strength × 加权优势) 后归一化。无近邻时原样返回。沿用原熵分叉和同父无放回采样。复用匹配的 off 结果，缺失时在独立目录进行冻结基线测试。paired.json 列出最终正确数、含正确叶子的题数、调用、token、命中数、分布变化数及胜负题号。单题 decisions[].memory.neighbors 记录来源题号、父边编号、余弦和权重。

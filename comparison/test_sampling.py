@@ -80,3 +80,35 @@ class Sampling(unittest.TestCase):
         self.assertIn("earlier value 16", text)
         self.assertIn("later value 25", text)
         self.assertNotIn(sibling.history[-1][1], text)
+
+    def test_frozen_memory(self):
+        from .memory import RoutingMemory
+
+        record = {
+            "decisions": [{"parent": -1, "final": False}],
+            "edges": [
+                {"parent": -1, "action": "reasoning", "value": 1},
+                {"parent": -1, "action": "reflect", "value": 0},
+            ],
+        }
+        memory = RoutingMemory([record], "state")
+        state = Branch("2 + 3", aime=True)
+        p = torch.tensor([float(a in state.legal()) for a in ACTIONS])
+        p /= p.sum()
+        q, info = memory.apply(p, state, False)
+        i = ACTIONS.index("reasoning")
+        self.assertEqual(info["support"][i], 1)
+        self.assertGreater(q[i], p[i])
+        self.assertTrue(torch.equal(q == 0, p == 0))
+        self.assertTrue(torch.equal(memory.apply(p, state, True)[0], p))
+        with patch("comparison.agents.execute", return_value=("bad", False, "failed")):
+            edges, _, _, decisions, _ = rollout(
+                self.net, self.backend, state.problem, METHOD, 7, Config(), memory
+            )
+        root = decisions[0]
+        self.assertEqual(root["wanted"], 4)
+        self.assertLess(root["entropy"], root["base_entropy"])
+        self.assertTrue(torch.allclose(q, torch.tensor(root["prob"])))
+        for edge in edges:
+            if edge.parent == -1:
+                self.assertAlmostEqual(edge.old, float(q[edge.a] / q[edge.mask].sum()))

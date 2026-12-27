@@ -149,7 +149,7 @@ def credit(edges, leaves, method):
 
 
 @torch.no_grad()
-def rollout(net, backend, problem, method, rng, cfg):
+def rollout(net, backend, problem, method, rng, cfg, memory=None):
     """No label enters the sampler, tools, stop rules, or vote."""
     before = backend.usage.copy()
     base = METHODS[method][0] == "puppeteer"
@@ -188,12 +188,19 @@ def rollout(net, backend, problem, method, rng, cfg):
         for h, state, path, cost, x, mask, p in nodes:
             wanted = 3 if base else width(h, cfg)
             k = min(wanted, extra + 1)
+            # Keep width and allocation priority tied to the original router.
+            info = {}
+            if memory is not None:
+                p, details = memory.apply(p, state, final)
+                info = {"memory": details, "base_entropy": h}
+                h = entropy(p, int(mask.sum()))
             ids = pick(p, k, seed(rng, path, "router"), base)
             extra -= len(ids) - 1
             parent = path[-1] if path else -1
             decisions.append(
                 {
                     "parent": parent,
+                    **info,
                     "entropy": h,
                     "entropy_nats": h * log(int(mask.sum())),
                     "legal_count": int(mask.sum()),
@@ -258,10 +265,12 @@ def rollout(net, backend, problem, method, rng, cfg):
     return edges, leaves, states, decisions, usage
 
 
-def run_question(net, optimizer, backend, row, method, cfg, train):
+def run_question(net, optimizer, backend, row, method, cfg, train, memory=None):
+    if train and memory is not None:
+        raise ValueError("Routing memory is evaluation-only")
     rng = seed(cfg.seed, row["id"], "train" if train else "test")
     edges, leaves, states, decisions, usage = rollout(
-        net, backend, row["problem"], method, rng, cfg
+        net, backend, row["problem"], method, rng, cfg, memory
     )
     # Plurality among valid submissions. Ties break by first leaf in traversal order.
     votes = Counter(l["answer"] for l in leaves if l["answer"])
